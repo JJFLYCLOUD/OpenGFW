@@ -11,7 +11,6 @@ import (
 
 	"github.com/apernet/OpenGFW/analyzer"
 	"github.com/apernet/OpenGFW/analyzer/tcp"
-	"github.com/apernet/OpenGFW/analyzer/udp"
 	"github.com/apernet/OpenGFW/engine"
 	"github.com/apernet/OpenGFW/io"
 	"github.com/apernet/OpenGFW/modifier"
@@ -91,11 +90,6 @@ var analyzers = []analyzer.Analyzer{
 	&tcp.SocksAnalyzer{},
 	&tcp.SSHAnalyzer{},
 	&tcp.TLSAnalyzer{},
-	&tcp.TrojanAnalyzer{},
-	&udp.DNSAnalyzer{},
-	&udp.OpenVPNAnalyzer{},
-	&udp.QUICAnalyzer{},
-	&udp.WireGuardAnalyzer{},
 }
 
 var modifiers = []modifier.Modifier{

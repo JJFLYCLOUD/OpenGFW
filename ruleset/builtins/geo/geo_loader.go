@@ -79,6 +79,18 @@ func (l *V2GeoLoader) download(filename, url string) error {
 	return err
 }
 
+// ReleaseGeoIP drops the cached raw GeoIP database so it can be garbage
+// collected. The map will be re-loaded from disk if requested again.
+func (l *V2GeoLoader) ReleaseGeoIP() {
+	l.geoipMap = nil
+}
+
+// ReleaseGeoSite drops the cached raw GeoSite database so it can be garbage
+// collected. The map will be re-loaded from disk if requested again.
+func (l *V2GeoLoader) ReleaseGeoSite() {
+	l.geositeMap = nil
+}
+
 func (l *V2GeoLoader) LoadGeoIP() (map[string]*v2geo.GeoIP, error) {
 	if l.geoipMap != nil {
 		return l.geoipMap, nil

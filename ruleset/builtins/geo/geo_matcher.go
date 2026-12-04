@@ -72,6 +72,55 @@ func (g *GeoMatcher) MatchGeoIp(ip, condition string) bool {
 	return false
 }
 
+// MatchGeoIpNet is like MatchGeoIp but accepts an already-parsed net.IP,
+// avoiding the net.ParseIP call on every invocation.
+func (g *GeoMatcher) MatchGeoIpNet(ip net.IP, condition string) bool {
+	g.ipMatcherLock.RLock()
+	matcher, ok := g.geoIpMatcher[condition]
+	g.ipMatcherLock.RUnlock()
+	if !ok {
+		g.ipMatcherLock.Lock()
+		matcher, ok = g.geoIpMatcher[condition]
+		if !ok {
+			condition = strings.ToLower(condition)
+			country := condition
+			if len(country) == 0 {
+				g.ipMatcherLock.Unlock()
+				return false
+			}
+			gMap, err := g.geoLoader.LoadGeoIP()
+			if err != nil {
+				g.ipMatcherLock.Unlock()
+				return false
+			}
+			list, ok := gMap[country]
+			if !ok || list == nil {
+				g.ipMatcherLock.Unlock()
+				return false
+			}
+			matcher, err = newGeoIPMatcher(list)
+			if err != nil {
+				g.ipMatcherLock.Unlock()
+				return false
+			}
+			g.geoIpMatcher[condition] = matcher
+		}
+		g.ipMatcherLock.Unlock()
+	}
+	if ip == nil {
+		return false
+	}
+	ipv4 := ip.To4()
+	if ipv4 != nil {
+		return matcher.Match(HostInfo{IPv4: ipv4})
+	}
+	ipv6 := ip.To16()
+	if ipv6 != nil {
+		return matcher.Match(HostInfo{IPv6: ipv6})
+	}
+	return false
+}
+
 func (g *GeoMatcher) MatchGeoSite(site, condition string) bool {
 	g.siteMatcherLock.RLock()
 	matcher, ok := g.geoSiteMatcher[condition]
@@ -109,14 +158,76 @@ func (g *GeoMatcher) MatchGeoSite(site, condition string) bool {
 	return matcher.Match(HostInfo{Name: site})
 }
 
+func (g *GeoMatcher) LoadGeoIP() error {
+	_, err := g.geoLoader.LoadGeoIP()
+	return err
+}
+
 func (g *GeoMatcher) LoadGeoSite() error {
 	_, err := g.geoLoader.LoadGeoSite()
 	return err
 }
 
-func (g *GeoMatcher) LoadGeoIP() error {
-	_, err := g.geoLoader.LoadGeoIP()
-	return err
+// PreloadGeoIP pre-builds matchers for all given conditions and then releases
+// the raw database, so only the compact matcher structures remain in memory.
+func (g *GeoMatcher) PreloadGeoIP(conditions []string) error {
+	gMap, err := g.geoLoader.LoadGeoIP()
+	if err != nil {
+		return err
+	}
+	g.ipMatcherLock.Lock()
+	defer g.ipMatcherLock.Unlock()
+	for _, cond := range conditions {
+		key := strings.ToLower(cond)
+		if _, ok := g.geoIpMatcher[key]; ok {
+			continue
+		}
+		list, ok := gMap[key]
+		if !ok || list == nil {
+			continue
+		}
+		matcher, err := newGeoIPMatcher(list)
+		if err != nil {
+			return err
+		}
+		g.geoIpMatcher[key] = matcher
+	}
+	// Release the raw database; matchers are now self-contained.
+	g.geoLoader.(*V2GeoLoader).ReleaseGeoIP()
+	return nil
+}
+
+// PreloadGeoSite pre-builds matchers for all given conditions and then
+// releases the raw database.
+func (g *GeoMatcher) PreloadGeoSite(conditions []string) error {
+	gMap, err := g.geoLoader.LoadGeoSite()
+	if err != nil {
+		return err
+	}
+	g.siteMatcherLock.Lock()
+	defer g.siteMatcherLock.Unlock()
+	for _, cond := range conditions {
+		condLower := strings.ToLower(cond)
+		name, attrs := parseGeoSiteName(condLower)
+		if name == "" {
+			continue
+		}
+		if _, ok := g.geoSiteMatcher[condLower]; ok {
+			continue
+		}
+		list, ok := gMap[name]
+		if !ok || list == nil {
+			continue
+		}
+		matcher, err := newGeositeMatcher(list, attrs)
+		if err != nil {
+			return err
+		}
+		g.geoSiteMatcher[condLower] = matcher
+	}
+	// Release the raw database; matchers are now self-contained.
+	g.geoLoader.(*V2GeoLoader).ReleaseGeoSite()
+	return nil
 }
 
 func parseGeoSiteName(s string) (string, []string) {

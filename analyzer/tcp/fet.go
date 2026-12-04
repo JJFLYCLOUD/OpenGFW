@@ -1,6 +1,10 @@
 package tcp
 
-import "github.com/apernet/OpenGFW/analyzer"
+import (
+	"math/bits"
+
+	"github.com/apernet/OpenGFW/analyzer"
+)
 
 var _ analyzer.TCPAnalyzer = (*FETAnalyzer)(nil)
 
@@ -38,10 +42,7 @@ func (s *fetStream) Feed(rev, start, end bool, skip int, data []byte) (u *analyz
 	if len(data) == 0 {
 		return nil, false
 	}
-	ex1 := averagePopCount(data)
-	ex2 := isFirstSixPrintable(data)
-	ex3 := printablePercentage(data)
-	ex4 := contiguousPrintable(data)
+	ex1, ex2, ex3, ex4 := analyzeBytes(data)
 	ex5 := isTLSorHTTP(data)
 	exempt := (ex1 <= 3.4 || ex1 >= 4.6) || ex2 || ex3 > 0.5 || ex4 > 20 || ex5
 	return &analyzer.PropUpdate{
@@ -61,80 +62,48 @@ func (s *fetStream) Close(limited bool) *analyzer.PropUpdate {
 	return nil
 }
 
-func popCount(b byte) int {
-	count := 0
-	for b != 0 {
-		count += int(b & 1)
-		b >>= 1
+// analyzeBytes computes ex1–ex4 metrics in a single pass over data.
+// ex1: average popcount per byte (Ex1 in the paper).
+// ex2: whether the first six bytes are all printable ASCII (Ex2).
+// ex3: fraction of printable ASCII bytes (Ex3).
+// ex4: length of the longest contiguous run of printable ASCII bytes (Ex4).
+func analyzeBytes(data []byte) (ex1 float32, ex2 bool, ex3 float32, ex4 int) {
+	if len(data) == 0 {
+		return
 	}
-	return count
-}
-
-// averagePopCount returns the average popcount of the given bytes.
-// This is the "Ex1" metric in the paper.
-func averagePopCount(bytes []byte) float32 {
-	if len(bytes) == 0 {
-		return 0
+	if len(data) < 6 {
+		// ex2 requires at least six bytes
+		ex2 = false
 	}
-	total := 0
-	for _, b := range bytes {
-		total += popCount(b)
-	}
-	return float32(total) / float32(len(bytes))
-}
-
-// isFirstSixPrintable returns true if the first six bytes are printable ASCII.
-// This is the "Ex2" metric in the paper.
-func isFirstSixPrintable(bytes []byte) bool {
-	if len(bytes) < 6 {
-		return false
-	}
-	for i := range bytes[:6] {
-		if !isPrintable(bytes[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-// printablePercentage returns the percentage of printable ASCII bytes.
-// This is the "Ex3" metric in the paper.
-func printablePercentage(bytes []byte) float32 {
-	if len(bytes) == 0 {
-		return 0
-	}
-	count := 0
-	for i := range bytes {
-		if isPrintable(bytes[i]) {
-			count++
-		}
-	}
-	return float32(count) / float32(len(bytes))
-}
-
-// contiguousPrintable returns the length of the longest contiguous sequence of
-// printable ASCII bytes.
-// This is the "Ex4" metric in the paper.
-func contiguousPrintable(bytes []byte) int {
-	if len(bytes) == 0 {
-		return 0
-	}
-	maxCount := 0
-	current := 0
-	for i := range bytes {
-		if isPrintable(bytes[i]) {
-			current++
+	totalPop := 0
+	printableCount := 0
+	maxRun := 0
+	currentRun := 0
+	firstSixPrintable := true
+	for i, b := range data {
+		totalPop += bits.OnesCount8(b)
+		if b >= 0x20 && b <= 0x7e {
+			printableCount++
+			currentRun++
 		} else {
-			if current > maxCount {
-				maxCount = current
+			if currentRun > maxRun {
+				maxRun = currentRun
 			}
-			current = 0
+			currentRun = 0
+			if i < 6 {
+				firstSixPrintable = false
+			}
 		}
 	}
-	if current > maxCount {
-		maxCount = current
+	if currentRun > maxRun {
+		maxRun = currentRun
 	}
-	return maxCount
+	n := float32(len(data))
+	ex1 = float32(totalPop) / n
+	ex2 = len(data) >= 6 && firstSixPrintable
+	ex3 = float32(printableCount) / n
+	ex4 = maxRun
+	return
 }
 
 // isTLSorHTTP returns true if the given bytes look like TLS or HTTP.
@@ -155,8 +124,4 @@ func isTLSorHTTP(bytes []byte) bool {
 	return str == "GET" || str == "HEA" || str == "POS" ||
 		str == "PUT" || str == "DEL" || str == "CON" ||
 		str == "OPT" || str == "TRA" || str == "PAT"
-}
-
-func isPrintable(b byte) bool {
-	return b >= 0x20 && b <= 0x7e
 }
